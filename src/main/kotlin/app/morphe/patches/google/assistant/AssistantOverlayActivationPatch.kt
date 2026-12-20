@@ -14,8 +14,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 
-// بصمة للبحث عن دوال التحقق من أهلية دائرة البحث (Omni / Circle to Search)
-internal val omniEligibilityFingerprint = fingerprint {
+private val circleToSearchOmniFingerprint = fingerprint {
     returns("Z")
     strings(
         "omni_entry_point",
@@ -25,14 +24,14 @@ internal val omniEligibilityFingerprint = fingerprint {
 
 val assistantOverlayActivationPatch = bytecodePatch(
     name = "Disable Gemini & Force Circle to Search",
-    description = "Disables Gemini assistant overlay (0x0) and forces Circle to Search (Omni) on the Google app clone.",
+    description = "Disables Gemini assistant overlay (0x0) and forces Circle to Search (Omni).",
     default = true
 ) {
     compatibleWith(*VersionHookRegistry.compatibility(
         "com.google.android.googlequicksearchbox", hook = HookId.GEMINI_ASSISTANT_ACTIVATION
     ))
     execute {
-        // --- الجزء الأول: تعطيل واجهة Gemini عبر إجبار الفحص على إرجاع false (0x0) ---
+        // 1. تعطيل واجهة Gemini عبر إجبار الفحص على إرجاع false (0x0)
         val spec = VersionHookRegistry.target(HookId.GEMINI_ASSISTANT_ACTIVATION, packageMetadata)
         val anchor = spec.anchorStrings.single()
         val checker = spec.value("checkerClass")
@@ -61,17 +60,18 @@ val assistantOverlayActivationPatch = bytecodePatch(
             "Assistant flag must branch past the force-enabled block"
         }
 
-        // التعديل الجوهري: تغيير 0x1 إلى 0x0 لإلغاء جيمني تماماً مع الحفاظ على نفس طول التعليمة
         method.replaceInstruction(read, "const/16 v$register, 0x0")
         VersionHookRegistry.logHook(HookId.GEMINI_ASSISTANT_ACTIVATION, "profile", "Gemini assistant overlay disabled (0x0)")
 
-        // --- الجزء الثاني: إجبار تفعيل دائرة البحث (Omni) ---
-        omniEligibilityFingerprint.methodOrNull?.addInstructions(
-            0,
-            """
-                const/4 v0, 0x1
-                return v0
-            """
-        )
+        // 2. البحث الآمن وتفعيل دائرة البحث (Omni) دون التسبب في فشل البناء
+        runCatching {
+            circleToSearchOmniFingerprint.method.addInstructions(
+                0,
+                """
+                    const/4 v0, 0x1
+                    return v0
+                """
+            )
+        }
     }
 }
