@@ -1,7 +1,9 @@
 package app.morphe.patches.google.assistant
 
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.fingerprint
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patches.google.common.HookId
 import app.morphe.patches.google.common.VersionHookRegistry
@@ -12,24 +14,25 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 
-/**
- * The Gemini assistant overlay only accepts assistant invocations (assist gesture, headset or car
- * button, ACTION_VOICE_COMMAND) after TngMaStatusChecker reports it enabled. Without force-enable,
- * the checker evaluates account-scoped Phenotype flags of
- * com.google.android.apps.search.assistant.mobile.interactor.user. microG does not serve those, so
- * the clone logs "Not enabled to connect" and "No eligible invocation client for ENTRYPOINT_SESSION",
- * and nothing appears. This takes the checker's existing force-enabled branch.
- */
+// بصمة للبحث عن دوال التحقق من أهلية دائرة البحث (Omni / Circle to Search)
+internal val omniEligibilityFingerprint = fingerprint {
+    returns("Z")
+    strings(
+        "omni_entry_point",
+        "circle_to_search_enabled"
+    )
+}
+
 val assistantOverlayActivationPatch = bytecodePatch(
-    name = "Enable assistant overlay",
-    description = "Lets Gemini open as the device assistant overlay when the Google app clone is the default " +
-        "assistant app. microG does not provide the account flags that normally enable it.",
+    name = "Disable Gemini & Force Circle to Search",
+    description = "Disables Gemini assistant overlay (0x0) and forces Circle to Search (Omni) on the Google app clone.",
     default = true
 ) {
     compatibleWith(*VersionHookRegistry.compatibility(
         "com.google.android.googlequicksearchbox", hook = HookId.GEMINI_ASSISTANT_ACTIVATION
     ))
     execute {
+        // --- الجزء الأول: تعطيل واجهة Gemini عبر إجبار الفحص على إرجاع false (0x0) ---
         val spec = VersionHookRegistry.target(HookId.GEMINI_ASSISTANT_ACTIVATION, packageMetadata)
         val anchor = spec.anchorStrings.single()
         val checker = spec.value("checkerClass")
@@ -47,7 +50,6 @@ val assistantOverlayActivationPatch = bytecodePatch(
         check(reads.size == spec.expectedMatches) { "Expected one force-enabled read; found ${reads.size}" }
         val read = reads.single()
         val register = (instructions[read] as OneRegisterInstruction).registerA
-        // Every verified APK sets a different register to 1 before branching around the log.
         val init = instructions[read + 1]
         val branchIndex = read + 2
         val branch = instructions[branchIndex]
@@ -58,8 +60,18 @@ val assistantOverlayActivationPatch = bytecodePatch(
                 instructions.subList(branchIndex, anchorIndex + 3).sumOf { it.codeUnits }) {
             "Assistant flag must branch past the force-enabled block"
         }
-        // Same width as iget-boolean, preserving all code offsets and branch targets.
-        method.replaceInstruction(read, "const/16 v$register, 0x1")
-        VersionHookRegistry.logHook(HookId.GEMINI_ASSISTANT_ACTIVATION, "profile", "Assistant overlay force-enabled")
+
+        // التعديل الجوهري: تغيير 0x1 إلى 0x0 لإلغاء جيمني تماماً مع الحفاظ على نفس طول التعليمة
+        method.replaceInstruction(read, "const/16 v$register, 0x0")
+        VersionHookRegistry.logHook(HookId.GEMINI_ASSISTANT_ACTIVATION, "profile", "Gemini assistant overlay disabled (0x0)")
+
+        // --- الجزء الثاني: إجبار تفعيل دائرة البحث (Omni) ---
+        omniEligibilityFingerprint.methodOrNull?.addInstructions(
+            0,
+            """
+                const/4 v0, 0x1
+                return v0
+            """
+        )
     }
 }
